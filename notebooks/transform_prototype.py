@@ -352,40 +352,167 @@ grammy_clean.head(10)
 
 # %% [markdown]
 # ---
-# # Step 3: Test the Merge
-# If we simply joined `primary_artist` to `clean_artist`, we would miss out on tracks where a Spotify artist was part of a group (or vice versa).
+# # Step 3: Semantically Correct Multi-Level Merge
 #
-# **Our Strategy**:
-# To properly measure our success, we will explode BOTH datasets on their artist lists just for the merge. This ensures if "Cardi B" is in a Spotify array, and "Cardi B" is in a Grammy array, the track and award will successfully link!
+# **The Problem with a naive artist-only join:**
+# Joining on `join_artist` alone creates a Cartesian explosion. If an artist has 50 tracks and 5 Grammy 
+# nominations, the join produces 250 rows — falsely linking every track to every award.
+#
+# **Our Multi-Level Strategy:**
+# Grammy categories are heterogeneous. Some award songs, some award albums, some award people.
+# We classify each Grammy record by its `award_level` and route it to the correct join column:
+# 1. **Track-level** (Record Of The Year, Best ___ Performance, etc.) → join on `artist + track_name ≈ nominee`
+# 2. **Album-level** (Album Of The Year, Best ___ Album, etc.) → join on `artist + album_name ≈ nominee`
+# 3. **Artist-level** (Best New Artist, Producer Of The Year) → NOT merged to tracks. These belong in `dim_artist`.
+
+# %% [markdown]
+# ### 3.1 Classify Grammy Award Levels
 
 # %%
-# Explode Spotify on artists
-spotify_exploded = spotify_dedup.explode('artist_list')
-spotify_exploded['join_artist'] = spotify_exploded['artist_list'].str.strip()
+def classify_award_level(category):
+    cat_lower = category.lower()
+    # Artist-level: nominee IS the artist (check first, most specific)
+    if any(kw in cat_lower for kw in ['best new artist', 'producer of the year', 'songwriter of the year', 'remixer']):
+        return 'artist_level'
+    # Track-level: nominee is a song/recording name
+    if any(kw in cat_lower for kw in ['record of the year', 'song of the year', 'performance', 'recording', ' song', 'video', 'remix', 'composition']):
+        return 'track_level'
+    # Album-level: nominee is an album name
+    if 'album' in cat_lower:
+        return 'album_level'
+    return 'other'
 
-# Explode Grammys on artists
-grammy_exploded = grammy_clean.explode('grammy_artist_list')
-grammy_exploded['join_artist'] = grammy_exploded['grammy_artist_list']
+grammy_clean['award_level'] = grammy_clean['category'].apply(classify_award_level)
 
-# Execute Inner Join
-merged_df = pd.merge(
-    spotify_exploded, 
-    grammy_exploded, 
-    how='inner', 
-    on='join_artist'
+print("Grammy Award Level Distribution:")
+print(grammy_clean['award_level'].value_counts())
+print(f"\nExample track-level: {grammy_clean[grammy_clean['award_level'] == 'track_level']['category'].unique()[:5]}")
+print(f"Example album-level: {grammy_clean[grammy_clean['award_level'] == 'album_level']['category'].unique()[:5]}")
+
+# %% [markdown]
+# ### 3.2 Regex Name Cleaning for Matching
+# Spotify track names often have suffixes like "(feat. X)", "[Deluxe]", or " - Remastered 2022".
+# Grammy nominees are usually cleaner. We normalize both sides with regex.
+
+# %%
+def clean_name_for_matching(name):
+    if pd.isna(name): return ''
+    name = str(name).lower()
+    name = re.sub(r'\(.*?\)', '', name)         # Remove parenthesized content: "(feat. X)"
+    name = re.sub(r'\[.*?\]', '', name)         # Remove bracketed content: "[Deluxe]"
+    name = re.sub(r'\s+[-–—]\s+.*$', '', name)  # Remove suffixes: " - Remastered 2022"
+    name = re.sub(r'[^\w\s]', ' ', name)        # Replace special chars with spaces (handles hyphens, apostrophes)
+    name = re.sub(r'\s+', ' ', name).strip()    # Normalize whitespace
+    # SAFETY: If cleaning stripped everything (symbol-only names like '=', '÷', '+'),
+    # return empty string. We'll filter these out before joining to prevent false matches.
+    return name
+
+spotify_dedup['clean_track'] = spotify_dedup['track_name'].apply(clean_name_for_matching)
+spotify_dedup['clean_album'] = spotify_dedup['album_name'].apply(clean_name_for_matching)
+grammy_clean['clean_nominee'] = grammy_clean['nominee'].apply(clean_name_for_matching)
+
+# Diagnostic: How many names cleaned to empty?
+empty_tracks = (spotify_dedup['clean_track'] == '').sum()
+empty_albums = (spotify_dedup['clean_album'] == '').sum()
+empty_nominees = (grammy_clean['clean_nominee'] == '').sum()
+print(f"Names that cleaned to empty (excluded from join): tracks={empty_tracks}, albums={empty_albums}, nominees={empty_nominees}")
+
+# Show some cleaning examples
+print("\nSpotify Track Cleaning Examples:")
+sample_tracks = spotify_dedup[spotify_dedup['track_name'].str.contains(r'[\(\-\[]', na=False)].head(5)
+print(sample_tracks[['track_name', 'clean_track']].to_string(index=False))
+
+print("\nGrammy Nominee Cleaning Examples:")
+print(grammy_clean[['nominee', 'clean_nominee']].head(5).to_string(index=False))
+
+# %% [markdown]
+# ### 3.3 Explode & Lowercase Artist Keys
+# We explode both datasets on their artist lists and lowercase the join key to ensure case-insensitive matching.
+
+# %%
+spotify_exp = spotify_dedup.explode('artist_list')
+spotify_exp['join_artist'] = spotify_exp['artist_list'].str.strip().str.lower()
+
+grammy_exp = grammy_clean.explode('grammy_artist_list')
+grammy_exp['join_artist'] = grammy_exp['grammy_artist_list'].str.lower()
+
+print(f"Spotify Exploded Shape: {spotify_exp.shape}")
+print(f"Grammy Exploded Shape: {grammy_exp.shape}")
+
+# %% [markdown]
+# ### 3.4 Multi-Level Merge Execution
+# We perform separate joins for track-level and album-level awards, then combine. Artist-level awards are
+# stored separately for the `dim_artist` dimension table.
+
+# %%
+# --- Track-Level Merge: artist + clean track name ≈ clean nominee ---
+# SAFETY: Filter out rows where cleaned names are empty to prevent false matches
+# (e.g., symbol-only albums like '=', '÷' would clean to '' and match each other)
+grammy_tracks = grammy_exp[(grammy_exp['award_level'] == 'track_level') & (grammy_exp['clean_nominee'] != '')]
+spotify_for_tracks = spotify_exp[spotify_exp['clean_track'] != '']
+
+merge_tracks = pd.merge(
+    spotify_for_tracks, grammy_tracks,
+    left_on=['join_artist', 'clean_track'],
+    right_on=['join_artist', 'clean_nominee'],
+    how='inner'
 )
 
-print(f"Spotify Exploded Shape: {spotify_exploded.shape}")
-print(f"Grammy Exploded Shape: {grammy_exploded.shape}")
-print("-" * 30)
-print(f"Merged Dataset Shape (Total Matches): {merged_df.shape}")
-print(f"Unique Spotify Tracks that matched a Grammy Award/Nomination: {merged_df['track_id'].nunique()}")
+# --- Album-Level Merge: artist + clean album name ≈ clean nominee ---
+grammy_albums = grammy_exp[(grammy_exp['award_level'] == 'album_level') & (grammy_exp['clean_nominee'] != '')]
+spotify_for_albums = spotify_exp[spotify_exp['clean_album'] != '']
 
-# Let's see some matched results
-print("\nSample of Succesful Spotify-Grammy Matches:")
-print(merged_df[['track_name', 'join_artist', 'category', 'year']].drop_duplicates().head(10))
+merge_albums = pd.merge(
+    spotify_for_albums, grammy_albums,
+    left_on=['join_artist', 'clean_album'],
+    right_on=['join_artist', 'clean_nominee'],
+    how='inner'
+)
 
+# --- Artist-Level: stored separately for dim_artist ---
+grammy_artist_level = grammy_exp[grammy_exp['award_level'] == 'artist_level']
+
+print(f"Track-level matches: {merge_tracks['track_id'].nunique()} unique Spotify tracks")
+print(f"Album-level matches: {merge_albums['track_id'].nunique()} unique Spotify tracks")
+print(f"Artist-level awards (for dim_artist, not merged to tracks): {grammy_artist_level.shape[0]} records")
 
 # %%
-merged_df.head(10)
+# Combine track + album matches
+grammy_cols = ['category', 'year', 'nominee', 'is_nominated', 'award_level']
+merge_tracks_slim = merge_tracks[['track_id'] + grammy_cols].drop_duplicates()
+merge_albums_slim = merge_albums[['track_id'] + grammy_cols].drop_duplicates()
+
+all_grammy_matches = pd.concat([merge_tracks_slim, merge_albums_slim]).drop_duplicates()
+
+print(f"\nCombined unique tracks with a Grammy association: {all_grammy_matches['track_id'].nunique()}")
+print(f"Total Grammy-Track associations (rows): {all_grammy_matches.shape[0]}")
+
+# %% [markdown]
+# ### 3.5 Final LEFT JOIN (Preserve All Spotify Tracks)
+# We use a LEFT join so that ALL Spotify tracks appear in the final dataset. Tracks without a Grammy match
+# will have `has_grammy = False` and null Grammy columns — perfect for dashboard comparisons like
+# "average popularity of Grammy-nominated tracks vs. non-nominated tracks".
+
+# %%
+spotify_final = spotify_dedup.merge(all_grammy_matches, on='track_id', how='left')
+
+# Fill nulls for tracks that didn't match any Grammy
+spotify_final['has_grammy'] = spotify_final['is_nominated'].notna()
+spotify_final['is_nominated'] = spotify_final['is_nominated'].fillna(False)
+
+print(f"Final dataset shape: {spotify_final.shape}")
+print(f"Tracks WITH a Grammy association: {spotify_final[spotify_final['has_grammy']]['track_id'].nunique()}")
+print(f"Tracks WITHOUT a Grammy association: {spotify_final[~spotify_final['has_grammy']]['track_id'].nunique()}")
+
+# %%
+# Sample of successful track-level matches
+print("Sample Track-Level Matches:")
+track_sample = merge_tracks[['track_name', 'join_artist', 'category', 'year', 'nominee']].drop_duplicates().head(10)
+print(track_sample.to_string(index=False))
+
+# %%
+# Sample of successful album-level matches
+print("\nSample Album-Level Matches:")
+album_sample = merge_albums[['track_name', 'album_name', 'join_artist', 'category', 'year', 'nominee']].drop_duplicates().head(10)
+print(album_sample.to_string(index=False))
 
