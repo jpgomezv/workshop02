@@ -22,7 +22,7 @@ data/intermediate/*
 !data/intermediate/.gitkeep
 
 # Personal files
-.files
+# .files # Decided to show files / workshop script
 
 # Logs
 logs/*
