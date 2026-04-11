@@ -29,3 +29,6 @@ logs/*
 # Jupyter
 .ipynb_checkpoints/
 notebooks/*.ipynb
+
+# Dag from teacher as example
+example_dag_from_teacher.py
