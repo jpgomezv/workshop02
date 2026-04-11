@@ -49,6 +49,7 @@ load_dotenv('../.env')
 
 # %%
 df = pd.read_csv('../data/processed/spotify_final.csv')
+df_grammy_clean = pd.read_csv('../data/processed/grammy_clean.csv')
 
 # Fix boolean columns that pandas may read as strings from CSV
 bool_cols = ['is_loud', 'is_live', 'has_grammy', 'is_nominated', 'explicit']
@@ -56,9 +57,14 @@ for col in bool_cols:
     if col in df.columns and df[col].dtype == 'object':
         df[col] = df[col].map({'True': True, 'False': False})
 
+if 'is_nominated' in df_grammy_clean.columns and df_grammy_clean['is_nominated'].dtype == 'object':
+    df_grammy_clean['is_nominated'] = df_grammy_clean['is_nominated'].map({'True': True, 'False': False})
+
 print(f"Loaded spotify_final: {df.shape}")
 print(f"Unique tracks: {df['track_id'].nunique()}")
-print(f"Sample columns: {list(df.columns[:10])}...")
+print(f"Sample columns: {list(df.columns[:5])}...")
+
+print(f"\nLoaded grammy_clean: {df_grammy_clean.shape}")
 
 # %% [markdown]
 # ---
@@ -127,12 +133,13 @@ dim_profile.head()
 # %% [markdown]
 # ### 3.4 dim_grammy
 # Surrogate key: auto-incremented `grammy_id`.
+# Built from the FULL `grammy_clean` dataset to preserve historical (pre-2000) Grammys.
 # Includes a **dummy row** at `grammy_id = 0` for the ~80K tracks that have no Grammy.
 # This avoids NULL foreign keys in the fact table — the BI tool can simply filter
 # `grammy_id != 0` to show only Grammy-associated tracks.
 
 # %%
-grammy_source = df_grain[df_grain['has_grammy'] == True][
+grammy_source = df_grammy_clean[
     ['year', 'category', 'nominee', 'award_level', 'is_nominated']
 ].copy()
 grammy_source['year'] = grammy_source['year'].astype(int)
@@ -359,24 +366,25 @@ else:
 # ## Part 7: Upload Flat CSV to Google Drive
 # We upload the flat `spotify_final.csv` to Google Drive using a Service Account.
 #
-# ### Prerequisites (one-time setup):
+# ### Prerequisites (one-time setup to bypass Workspace Storage Quotas):
 # 1. Go to [Google Cloud Console](https://console.cloud.google.com/) → Create/select a project.
 # 2. Enable the **Google Drive API** (APIs & Services → Library → "Google Drive API" → Enable).
 # 3. Create a **Service Account** (IAM & Admin → Service Accounts → Create).
 # 4. Download the **JSON key** (Service Account → Keys → Add Key → JSON).
 # 5. Save it as `credentials.json` in the project root (`workshop02/credentials.json`).
 # 6. Add `credentials.json` to `.gitignore` (**never commit credentials!**).
-# 7. Create a Google Drive folder and **share it** with the service account email
-#    (found in `credentials.json` under `client_email`) — give it **Editor** access.
-# 8. Copy the **folder ID** from the URL: `drive.google.com/drive/folders/XXXXXXXXX`
-# 9. Add to `.env`: `GOOGLE_DRIVE_FOLDER_ID=XXXXXXXXX`
+# 7. Upload a blank CSV file to your Google Drive and **share it** with the service account email
+#    (found in `credentials.json` under `client_email`) — give it **Editor** access. This allows the 
+#    service account to update your file, bypassing the 0-byte quota restriction for Service Accounts.
+# 8. Copy the **File ID** from the file's URL: `drive.google.com/file/d/XXXXXXXXX/view`
+# 9. Add to `.env`: `GOOGLE_DRIVE_FILE_ID=XXXXXXXXX`
 
 # %%
 CREDENTIALS_FILE = '../credentials.json'
 CSV_PATH = '../data/processed/spotify_final.csv'
-FOLDER_ID = os.getenv('GOOGLE_DRIVE_FOLDER_ID')
+FILE_ID = os.getenv('GOOGLE_DRIVE_FILE_ID')
 
-if os.path.exists(CREDENTIALS_FILE) and FOLDER_ID:
+if os.path.exists(CREDENTIALS_FILE) and FILE_ID:
     from google.oauth2 import service_account
     from googleapiclient.discovery import build
     from googleapiclient.http import MediaFileUpload
@@ -393,8 +401,6 @@ if os.path.exists(CREDENTIALS_FILE) and FOLDER_ID:
 
     # To bypass Google Workspace Service Account quota limits, we UPDATE an existing file 
     # that is owned by the user, rather than creating a new file owned by the Service Account.
-    FILE_ID = '1oPjDKljGYIohwCsV86rM0qo46zFsh_N6'  # Hardcoded since we know the specific file
-
     print(f"Updating file {FILE_ID} on Google Drive...")
     
     try:
@@ -413,3 +419,8 @@ elif not os.path.exists(CREDENTIALS_FILE):
     print("Google Drive upload skipped: credentials.json not found.")
     print("Follow the setup guide above to create a service account and download the key.")
     print(f"Expected path: {os.path.abspath(CREDENTIALS_FILE)}")
+else:
+    print("Google Drive upload skipped: GOOGLE_DRIVE_FILE_ID not set in .env")
+    print("Add this line to your .env file:")
+    print("  GOOGLE_DRIVE_FILE_ID=your_file_id_here")
+
