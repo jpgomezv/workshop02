@@ -134,7 +134,7 @@ We created a fully normalized Star Schema Data Warehouse model (`data_warehouse`
 
 ---
 
-## 🚦 Airflow Orchestration
+## Airflow Orchestration
 
 Airflow relies on **XCom** variables to pass data between nodes. Standard practice forbids passing gigantic 114,000 row dataframes through memory. We utilized Airflow Taskflow operators to write intermediate variables to our Docker Volume disk mapping (`/data/intermediate/`) and securely pass the `.csv` paths between DAG vertices, avoiding all XCom payload crashes while mimicking the teacher's desired topology. 
 
