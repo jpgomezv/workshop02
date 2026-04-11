@@ -18,6 +18,8 @@ data/raw/*
 !data/raw/.gitkeep
 data/processed/*
 !data/processed/.gitkeep
+data/intermediate/*
+!data/intermediate/.gitkeep
 
 # Personal files
 .files
@@ -28,7 +30,7 @@ logs/*
 
 # Jupyter
 .ipynb_checkpoints/
-notebooks/*.ipynb
+# notebooks/*.ipynb # I wasn't planning on publishing the notebooks, but changed my mind
 
 # Dag from teacher as example
 example_dag_from_teacher.py
