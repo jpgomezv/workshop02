@@ -516,3 +516,31 @@ print("\nSample Album-Level Matches:")
 album_sample = merge_albums[['track_name', 'album_name', 'join_artist', 'category', 'year', 'nominee']].drop_duplicates().head(10)
 print(album_sample.to_string(index=False))
 
+# %% [markdown]
+# ---
+# # Step 4: Export Processed Data to CSV
+# Export the final merged dataset and the clean Grammy data for the Load prototype.
+# List columns are converted to comma-separated strings for clean flat CSV output.
+
+# %%
+spotify_export = spotify_final.copy()
+
+# Convert list columns to comma-separated strings
+for col in ['track_genre', 'macro_genre']:
+    spotify_export[col] = spotify_export[col].apply(
+        lambda x: ', '.join(x) if isinstance(x, list) else str(x)
+    )
+
+# Drop intermediate columns that were only needed for matching
+drop_cols = ['artist_list', 'clean_track', 'clean_album']
+spotify_export = spotify_export.drop(columns=[c for c in drop_cols if c in spotify_export.columns])
+
+# Export
+spotify_export.to_csv('../data/processed/spotify_final.csv', index=False)
+grammy_clean.to_csv('../data/processed/grammy_clean.csv', index=False)
+
+print(f"Exported spotify_final: {spotify_export.shape} -> data/processed/spotify_final.csv")
+print(f"Exported grammy_clean: {grammy_clean.shape} -> data/processed/grammy_clean.csv")
+print(f"\nColumns in spotify_final.csv:")
+print(list(spotify_export.columns))
+
