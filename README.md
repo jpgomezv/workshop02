@@ -8,8 +8,7 @@
 ![Pandas](https://img.shields.io/badge/pandas-%23150458.svg?style=for-the-badge&logo=pandas&logoColor=white)
 
 > **Author:** Juan Pablo Gómez Veira  
-> **Course:** ETL | Data Engineering and Artificial Intelligence  
-> **Institution:** Faculty of Engineering and Basic Sciences  
+> **Course:** ETL | Data Engineering and Artificial Intelligence
 
 ---
 
